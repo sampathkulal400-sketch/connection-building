@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Community Builder</title>
+  <style>
+    :root { color-scheme: light; font-family: Inter, system-ui, sans-serif; color: #172034; background: #f4f7fb; }
+    * { box-sizing: border-box; } body { margin: 0; } header { background: #172554; color: #fff; padding: 1rem max(1rem, calc((100% - 1100px) / 2)); display: flex; gap: 1rem; align-items: center; justify-content: space-between; }
+    main { max-width: 1100px; margin: 2rem auto; padding: 0 1rem; } section { background: #fff; border: 1px solid #dbe3f0; border-radius: 14px; padding: 1.25rem; margin-bottom: 1rem; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 1rem; } .card { border: 1px solid #dbe3f0; border-radius: 10px; padding: 1rem; display: flex; flex-direction: column; gap: .7rem; }
+    form { display: grid; gap: .75rem; max-width: 560px; } input, textarea { width: 100%; padding: .7rem; border: 1px solid #aebbd0; border-radius: 7px; font: inherit; } textarea { min-height: 100px; resize: vertical; }
+    button { width: fit-content; border: 0; background: #2563eb; color: #fff; padding: .65rem .9rem; border-radius: 7px; cursor: pointer; font: inherit; } button.secondary { background: #e4eaf5; color: #172034; } button:disabled { opacity: .55; cursor: not-allowed; }
+    .hidden { display: none; } .note { color: #52627d; } .error { color: #b42318; } .success { color: #067647; } h1,h2,h3,p { margin-top: 0; } .meta { color: #52627d; font-size: .9rem; } #message { min-height: 1.5rem; }
+  </style>
+</head>
+<body>
+  <header><strong>Community Builder</strong><div id="account"></div></header>
+  <main>
+    <p id="message" role="status"></p>
+    <section id="auth-panel">
+      <h1>Build and join communities</h1>
+      <p class="note">Create an account, add a group, and let people join it.</p>
+      <form id="auth-form"><input id="email" type="email" placeholder="Email address" required><input id="password" type="password" placeholder="Password (at least 6 characters)" minlength="6" required><div><button type="submit" data-mode="sign-in">Sign in</button> <button class="secondary" type="submit" data-mode="sign-up">Create account</button></div></form>
+    </section>
+    <section id="create-panel" class="hidden">
+      <h2>Create a group</h2>
+      <form id="group-form"><input id="name" maxlength="100" placeholder="Group name" required><textarea id="description" maxlength="1000" placeholder="What is this group for?"></textarea><button>Create group</button></form>
+    </section>
+    <section>
+      <h2>Explore groups</h2><div id="groups" class="grid"><p class="note">Loading groups…</p></div>
+    </section>
+  </main>
+
+  <script type="module">
+    import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+
+    // Replace these two values with your own Supabase Project Settings → API values.
+    const SUPABASE_URL = 'YOUR_SUPABASE_URL';
+    const SUPABASE_ANON_KEY = 'YOUR_SUPABASE_ANON_KEY';
+    const configured = !SUPABASE_URL.startsWith('YOUR_') && !SUPABASE_ANON_KEY.startsWith('YOUR_');
+    const supabase = configured ? createClient(SUPABASE_URL, SUPABASE_ANON_KEY) : null;
+    const $ = (id) => document.getElementById(id);
+    let user = null;
+
+    function say(text = '', type = '') { $('message').textContent = text; $('message').className = type; }
+    function safe(text) { const node = document.createElement('span'); node.textContent = text || ''; return node.innerHTML; }
+
+    async function refreshAccount() {
+      if (!supabase) { say('Add your Supabase URL and anon key in index.html, then run setup.sql in Supabase.', 'error'); return; }
+      const { data: { session } } = await supabase.auth.getSession(); user = session?.user ?? null;
+      $('auth-panel').classList.toggle('hidden', Boolean(user)); $('create-panel').classList.toggle('hidden', !user);
+      $('account').innerHTML = user ? `<span>${safe(user.email)}</span> <button id="sign-out" class="secondary">Sign out</button>` : '';
+      $('sign-out')?.addEventListener('click', async () => { await supabase.auth.signOut(); say('Signed out.'); await refreshAccount(); await loadGroups(); });
+    }
+
+    async function loadGroups() {
+      if (!supabase) return;
+      const { data, error } = await supabase.from('groups_with_counts').select('*').order('created_at', { ascending: false });
+      if (error) { say(error.message, 'error'); return; }
+      $('groups').innerHTML = data.length ? data.map((group) => `<article class="card"><div><h3>${safe(group.name)}</h3><p>${safe(group.description || 'No description yet.')}</p><p class="meta">Created by ${safe(group.creator_name || 'a member')} · ${group.member_count} member${group.member_count === 1 ? '' : 's'}</p></div>${user ? `<button data-group-id="${group.id}">Join group</button>` : '<p class="note">Sign in to join</p>'}</article>`).join('') : '<p class="note">No groups yet. Be the first to create one.</p>';
+      document.querySelectorAll('[data-group-id]').forEach((button) => button.addEventListener('click', () => joinGroup(button.dataset.groupId, button)));
+    }
+
+    async function joinGroup(groupId, button) {
+      button.disabled = true;
+      const { error } = await supabase.from('group_memberships').insert({ group_id: groupId, user_id: user.id });
+      if (error && error.code !== '23505') say(error.message, 'error'); else say(error ? 'You have already joined this group.' : 'You joined the group.', 'success');
+      await loadGroups();
+    }
+
+    $('auth-form').addEventListener('submit', async (event) => {
+      event.preventDefault(); const mode = event.submitter.dataset.mode; const email = $('email').value.trim(); const password = $('password').value;
+      const request = mode === 'sign-up' ? supabase.auth.signUp({ email, password }) : supabase.auth.signInWithPassword({ email, password });
+      const { data, error } = await request;
+      if (error) return say(error.message, 'error');
+      say(mode === 'sign-up' && !data.session ? 'Check your email to confirm your account, then sign in.' : 'Welcome!', 'success');
+      await refreshAccount(); await loadGroups();
+    });
+
+    $('group-form').addEventListener('submit', async (event) => {
+      event.preventDefault(); const name = $('name').value.trim(); const description = $('description').value.trim();
+      const { error } = await supabase.from('groups').insert({ name, description: description || null, created_by: user.id });
+      if (error) return say(error.message, 'error');
+      event.target.reset(); say('Your group was created.', 'success'); await loadGroups();
+    });
+
+    if (configured) { await refreshAccount(); await loadGroups(); }
+  </script>
+</body>
+</html>
+
